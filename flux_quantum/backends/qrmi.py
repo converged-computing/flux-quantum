@@ -7,7 +7,8 @@ close_session, which is the scout lifecycle exactly.
 QRMI reads its own configuration from the environment, and every variable is
 prefixed with the resource id, so the api key for ibm_kingston is
 
-    ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY
+    ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY   (QRS on qrmi installs that predate
+                                            IBM's quantum-compute-service name)
 
 Credentials stay in the user environment. We only ever check that a variable is
 set and report its name, never its value.
@@ -33,27 +34,47 @@ try:
 except ImportError:
     QuantumCircuit = qasm3 = None
 
+# IBM renamed the qiskit runtime service to the quantum compute service, and
+# qrmi renamed with it: the ResourceType attribute IBMQiskitRuntimeService
+# became IBMQuantumComputeService, the type string qiskit-runtime-service
+# became ibm-quantum-compute-service, and every _QRMI_IBM_QRS_* environment
+# suffix became _QRMI_IBM_QCS_*. Which naming is installed is read off
+# ResourceType, both type strings stay accepted, and the env suffixes are
+# built to match the install - an operator's exports have to be the ones the
+# installed qrmi actually reads, so no cross-spelling is accepted there.
+RUNTIME_TYPES = ("qiskit-runtime-service", "ibm-quantum-compute-service")
+
 # type strings QRMI itself uses in qrmi_config.json and in QRMI_JOB_QPU_TYPES,
-# mapped to the ResourceType attribute
+# mapped to candidate ResourceType attributes, tried in order
 RESOURCE_TYPES = {
-    "qiskit-runtime-service": "IBMQiskitRuntimeService",
-    "ibm-quantum-system": "IBMQuantumSystem",
-    "pasqal-cloud": "PasqalCloud",
-    "pasqal-local": "PasqalLocal",
-    "iqm-server": "IQMServer",
-    "alice-bob-felis": "AliceBobFelis",
+    "qiskit-runtime-service": (
+        "IBMQuantumComputeService",
+        "IBMQiskitRuntimeService",
+    ),
+    "ibm-quantum-compute-service": (
+        "IBMQuantumComputeService",
+        "IBMQiskitRuntimeService",
+    ),
+    "ibm-quantum-system": ("IBMQuantumSystem",),
+    "pasqal-cloud": ("PasqalCloud",),
+    "pasqal-local": ("PasqalLocal",),
+    "iqm-server": ("IQMServer",),
+    "alice-bob-felis": ("AliceBobFelis",),
 }
 
-# suffixes QRMI requires per type, discovered by constructing a QuantumResource
-# with an empty environment and reading back what it asked for. Each one is
-# looked up as <resource_id><suffix>.
+
+def runtime_infix():
+    """QRS or QCS: the spelling the installed qrmi reads its runtime-service
+    environment variables under."""
+    if ResourceType is not None and hasattr(ResourceType, "IBMQiskitRuntimeService"):
+        return "QRS"
+    return "QCS"
+
+
+# suffixes QRMI requires per type, from its sources. Each one is looked up
+# as <resource_id><suffix>. The runtime service's live in required_env, where
+# the QRS/QCS spelling follows the install.
 REQUIRED_ENV = {
-    "qiskit-runtime-service": (
-        "_QRMI_IBM_QRS_ENDPOINT",
-        "_QRMI_IBM_QRS_IAM_ENDPOINT",
-        "_QRMI_IBM_QRS_IAM_APIKEY",
-        "_QRMI_IBM_QRS_SERVICE_CRN",
-    ),
     "ibm-quantum-system": (
         "_QRMI_IBM_QS_ENDPOINT",
         "_QRMI_IBM_QS_IAM_ENDPOINT",
@@ -70,17 +91,31 @@ REQUIRED_ENV = {
 }
 
 
+def required_env(rtype):
+    """The env suffixes this type needs, spelled as the installed qrmi reads
+    them."""
+    if rtype in RUNTIME_TYPES:
+        infix = runtime_infix()
+        return tuple(
+            "_QRMI_IBM_{}_{}".format(infix, k)
+            for k in ("ENDPOINT", "IAM_ENDPOINT", "IAM_APIKEY", "SERVICE_CRN")
+        )
+    return REQUIRED_ENV.get(rtype, ())
+
+
 def resource_type(name):
     """Return the QRMI ResourceType for a type string like ibm-quantum-system."""
     if ResourceType is None:
         raise BackendError("qrmi is not installed, pip install 'qrmi[ibm]'")
-    attr = RESOURCE_TYPES.get(name, name)
-    if not hasattr(ResourceType, attr):
-        known = ", ".join(sorted(RESOURCE_TYPES))
-        raise ValueError(
-            "unknown QRMI resource type {}, expected one of {}".format(name, known)
-        )
-    return getattr(ResourceType, attr)
+    candidates = RESOURCE_TYPES.get(name, (name,))
+    for attr in candidates:
+        if hasattr(ResourceType, attr):
+            return getattr(ResourceType, attr)
+    known = ", ".join(sorted(RESOURCE_TYPES))
+    raise ValueError(
+        "unknown QRMI resource type {} (the installed qrmi has none of {}), "
+        "expected one of {}".format(name, ", ".join(candidates), known)
+    )
 
 
 def resources_in_environment(rtype):
@@ -89,7 +124,7 @@ def resources_in_environment(rtype):
     QRMI prefixes every variable with the resource id, so the ids can be read
     back out of the environment rather than being configured twice.
     """
-    suffixes = REQUIRED_ENV.get(rtype, ())
+    suffixes = required_env(rtype)
     if not suffixes:
         return []
     suffix = suffixes[0]
@@ -107,11 +142,13 @@ SESSION_MODES = ("batch", "dedicated")
 
 def session_mode(resource, rtype):
     """Set the session mode for this resource and return it. An explicit
-    <resource>_QRMI_IBM_QRS_SESSION_MODE wins, then FLUX_QUANTUM_IBM_SESSION_MODE,
-    then batch. Only the qiskit-runtime-service type has modes."""
-    if rtype != "qiskit-runtime-service":
+    <resource>_QRMI_IBM_<QRS|QCS>_SESSION_MODE wins, then
+    FLUX_QUANTUM_IBM_SESSION_MODE, then batch. Only the runtime service type
+    has modes, and QRMI's own default is dedicated, so this is always
+    exported before acquire."""
+    if rtype not in RUNTIME_TYPES:
         return None
-    name = resource + "_QRMI_IBM_QRS_SESSION_MODE"
+    name = "{}_QRMI_IBM_{}_SESSION_MODE".format(resource, runtime_infix())
     mode = (os.environ.get(name) or tuning("ibm_session_mode") or "batch").lower()
     if mode not in SESSION_MODES:
         raise ValueError(
@@ -123,7 +160,7 @@ def session_mode(resource, rtype):
 
 def missing_env(resource, rtype):
     """Return the variables this resource still needs."""
-    return [s for s in REQUIRED_ENV.get(rtype, ()) if not os.environ.get(resource + s)]
+    return [s for s in required_env(rtype) if not os.environ.get(resource + s)]
 
 
 from ..keys import ACQUISITION_TOKEN  # noqa: E402,F401
@@ -174,12 +211,14 @@ def explain_acquire_failure(error, resource, rtype):
         )
     if "401" in text or "Unauthorized" in text or "Token renewal failed" in text:
         return (
-            "{r}: credentials rejected. Check {r}_QRMI_IBM_QRS_IAM_APIKEY and "
-            "{r}_QRMI_IBM_QRS_SERVICE_CRN.\n  QRMI said: {e}".format(r=resource, e=text)
+            "{r}: credentials rejected. Check {r}_QRMI_IBM_{i}_IAM_APIKEY and "
+            "{r}_QRMI_IBM_{i}_SERVICE_CRN.\n  QRMI said: {e}".format(
+                r=resource, i=runtime_infix(), e=text
+            )
         )
     if "Invalid session mode" in text:
-        return "{r}: bad {r}_QRMI_IBM_QRS_SESSION_MODE. QRMI said: {e}".format(
-            r=resource, e=text
+        return "{r}: bad {r}_QRMI_IBM_{i}_SESSION_MODE. QRMI said: {e}".format(
+            r=resource, i=runtime_infix(), e=text
         )
     if "404" in text:
         return "{r}: no such resource on {t}. QRMI said: {e}".format(
@@ -205,7 +244,7 @@ class QRMIBackend(Backend):
         found = resources_in_environment(self.default_type)
         if not found:
             wanted = ", ".join(
-                "<resource>" + s for s in REQUIRED_ENV.get(self.default_type, ())
+                "<resource>" + s for s in required_env(self.default_type)
             )
             raise BackendError(
                 "{}: no QRMI credentials in the environment, set {}".format(
@@ -273,7 +312,7 @@ class QRMIBackend(Backend):
             rtype = types[i] if i < len(types) else cls.default_type
             missing += [
                 resource + s
-                for s in REQUIRED_ENV.get(rtype, ())
+                for s in required_env(rtype)
                 if not env.get(resource + s)
             ]
         return missing
