@@ -4,10 +4,10 @@ import types
 import pytest
 
 IBM_CREDS = {
-    "ibm_kingston_QRMI_IBM_QRS_ENDPOINT": "supersecret",
-    "ibm_kingston_QRMI_IBM_QRS_IAM_ENDPOINT": "supersecret",
-    "ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY": "supersecret",
-    "ibm_kingston_QRMI_IBM_QRS_SERVICE_CRN": "supersecret",
+    "ibm_kingston_QRMI_IBM_QCS_ENDPOINT": "supersecret",
+    "ibm_kingston_QRMI_IBM_QCS_IAM_ENDPOINT": "supersecret",
+    "ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY": "supersecret",
+    "ibm_kingston_QRMI_IBM_QCS_SERVICE_CRN": "supersecret",
 }
 
 
@@ -33,7 +33,7 @@ def _fake_qrmi(monkeypatch):
     be in sys.modules before the package is imported fresh."""
     mod = types.ModuleType("qrmi")
     mod.QuantumResource = object
-    mod.ResourceType = type("ResourceType", (), {"IBMQiskitRuntimeService": "x"})
+    mod.ResourceType = type("ResourceType", (), {"IBMQuantumComputeService": "x"})
     mod.Payload = mod.TaskStatus = object
     monkeypatch.setitem(sys.modules, "qrmi", mod)
 
@@ -43,7 +43,7 @@ def test_missing_creds_fail_at_construction(backends_real):
     it wants, never a value."""
     with pytest.raises(backends_real.BackendError) as e:
         backends_real.get_backend("ibm")
-    assert "_QRMI_IBM_QRS_IAM_APIKEY" in str(e.value)
+    assert "_QRMI_IBM_QCS_IAM_APIKEY" in str(e.value)
 
 
 def test_creds_present_when_env_set(fresh, monkeypatch):
@@ -61,12 +61,12 @@ def test_missing_sdk_is_reported_after_credentials(fresh):
 
 def test_partial_creds_name_only_the_missing_variable(fresh):
     partial = dict(IBM_CREDS)
-    del partial["ibm_kingston_QRMI_IBM_QRS_SERVICE_CRN"]
+    del partial["ibm_kingston_QRMI_IBM_QCS_SERVICE_CRN"]
     b = fresh(mock=False, env=partial)
     with pytest.raises(b.BackendError) as e:
         b.get_backend("ibm")
     msg = str(e.value)
-    assert "ibm_kingston_QRMI_IBM_QRS_SERVICE_CRN" in msg
+    assert "ibm_kingston_QRMI_IBM_QCS_SERVICE_CRN" in msg
     # the api key value must never be echoed back
     assert "supersecret" not in msg
 
@@ -124,9 +124,10 @@ def test_session_mode_is_batch_unless_asked(fresh, monkeypatch):
     environment says dedicated."""
     import os
 
+    fresh(mock=False)  # a clean import, so no earlier test's qrmi stub leaks
     from flux_quantum.backends import qrmi as q
 
-    name = "ibm_kingston_QRMI_IBM_QRS_SESSION_MODE"
+    name = "ibm_kingston_QRMI_IBM_{}_SESSION_MODE".format(q.runtime_infix() or "QCS")
     monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("FLUX_QUANTUM_IBM_SESSION_MODE", raising=False)
     assert q.session_mode("ibm_kingston", "qiskit-runtime-service") == "batch"
@@ -160,14 +161,35 @@ def test_open_session_names_the_missing_variable(fresh, monkeypatch):
     and asking for the other names what it lacks."""
     _fake_qrmi(monkeypatch)
     env = dict(IBM_CREDS)
-    env["ibm_torino_QRMI_IBM_QRS_ENDPOINT"] = "supersecret"
+    env["ibm_torino_QRMI_IBM_QCS_ENDPOINT"] = "supersecret"
     b = fresh(mock=False, env=env)
     with pytest.raises(ValueError) as e:
         b.get_backend("ibm").open_session(
             {"resource": "ibm_torino", "type": "qiskit-runtime-service"}
         )
-    assert "ibm_torino_QRMI_IBM_QRS_IAM_APIKEY" in str(e.value)
+    assert "ibm_torino_QRMI_IBM_QCS_IAM_APIKEY" in str(e.value)
     assert "supersecret" not in str(e.value)
+
+
+def test_legacy_qrs_naming_still_followed(fresh, monkeypatch):
+    """qrmi installs that predate IBM's quantum-compute-service rename name
+    the ResourceType IBMQiskitRuntimeService and read QRS-spelled variables;
+    the backend follows the install, and the new type string still works as
+    an alias there."""
+    mod = types.ModuleType("qrmi")
+    mod.QuantumResource = object
+    mod.ResourceType = type("ResourceType", (), {"IBMQiskitRuntimeService": "x"})
+    mod.Payload = mod.TaskStatus = object
+    monkeypatch.setitem(sys.modules, "qrmi", mod)
+    env = {k.replace("_QCS_", "_QRS_"): v for k, v in IBM_CREDS.items()}
+    b = fresh(mock=False, env=env)
+    assert "ibm_kingston" in b.get_backend("ibm").credential_note
+
+    from flux_quantum.backends import qrmi as q
+
+    assert q.runtime_infix() == "QRS"
+    assert q.missing_env("ibm_kingston", "qiskit-runtime-service") == []
+    assert q.resource_type("ibm-quantum-compute-service") == "x"
 
 
 # --------------------------------------------------- braket hybrid-job quota

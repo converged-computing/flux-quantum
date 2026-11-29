@@ -11,10 +11,10 @@ import pytest
 
 RESOURCE = "ibm_kingston"
 SUFFIXES = (
-    "_QRMI_IBM_QRS_ENDPOINT",
-    "_QRMI_IBM_QRS_IAM_ENDPOINT",
-    "_QRMI_IBM_QRS_IAM_APIKEY",
-    "_QRMI_IBM_QRS_SERVICE_CRN",
+    "_QRMI_IBM_QCS_ENDPOINT",
+    "_QRMI_IBM_QCS_IAM_ENDPOINT",
+    "_QRMI_IBM_QCS_IAM_APIKEY",
+    "_QRMI_IBM_QCS_SERVICE_CRN",
 )
 CREDS = {RESOURCE + s: "supersecret" for s in SUFFIXES}
 
@@ -64,7 +64,7 @@ def fake_qrmi(monkeypatch):
     mod = types.ModuleType("qrmi")
     mod.QuantumResource = FakeResource
     mod.ResourceType = type(
-        "ResourceType", (), {"IBMQiskitRuntimeService": "IBMQiskitRuntimeService"}
+        "ResourceType", (), {"IBMQuantumComputeService": "IBMQuantumComputeService"}
     )
     mod.TaskStatus = FakeStatus
     mod.Payload = type(
@@ -156,11 +156,11 @@ def test_secrets_never_appear_in_messages(fake_qrmi, monkeypatch):
     """Credential checks report variable names and never values."""
     from flux_quantum.backends import BackendError
 
-    monkeypatch.delenv(RESOURCE + "_QRMI_IBM_QRS_IAM_APIKEY")
+    monkeypatch.delenv(RESOURCE + "_QRMI_IBM_QCS_IAM_APIKEY")
     with pytest.raises(BackendError) as e:
         _ibm()
     msg = str(e.value)
-    assert RESOURCE + "_QRMI_IBM_QRS_IAM_APIKEY" in msg
+    assert RESOURCE + "_QRMI_IBM_QCS_IAM_APIKEY" in msg
     assert "supersecret" not in msg
 
 
@@ -186,7 +186,7 @@ def test_bad_credentials_point_at_the_variables():
     msg = explain_acquire_failure(
         RuntimeError("Token renewal failed: 401"), "ibm_fez", "qiskit-runtime-service"
     )
-    assert "ibm_fez_QRMI_IBM_QRS_IAM_APIKEY" in msg
+    assert "ibm_fez_QRMI_IBM_QCS_IAM_APIKEY" in msg
 
 
 def test_acquire_failure_is_translated(fake_qrmi, monkeypatch):
@@ -343,7 +343,7 @@ def test_missing_job_environment_reads_the_jobs_resources():
     assert B.missing_job_environment(dict(env, **CREDS)) == []
     assert B.missing_job_environment({}) == []  # no resource named, nothing to check
     short = dict(env, **CREDS)
-    del short[RESOURCE + "_QRMI_IBM_QRS_SERVICE_CRN"]
-    assert B.missing_job_environment(short) == [RESOURCE + "_QRMI_IBM_QRS_SERVICE_CRN"]
+    del short[RESOURCE + "_QRMI_IBM_QCS_SERVICE_CRN"]
+    assert B.missing_job_environment(short) == [RESOURCE + "_QRMI_IBM_QCS_SERVICE_CRN"]
     # the type falls back to the default when the types list is short
     assert len(B.missing_job_environment({"QRMI_JOB_QPU_RESOURCES": RESOURCE})) == 4

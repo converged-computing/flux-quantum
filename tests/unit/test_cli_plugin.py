@@ -576,10 +576,10 @@ def test_validate_checks_the_vendor_and_the_jobs_environment(
     creds = {
         "QRMI_JOB_QPU_RESOURCES": "ibm_kingston",
         "QRMI_JOB_QPU_TYPES": "qiskit-runtime-service",
-        "ibm_kingston_QRMI_IBM_QRS_ENDPOINT": "x",
-        "ibm_kingston_QRMI_IBM_QRS_IAM_ENDPOINT": "x",
-        "ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY": "x",
-        "ibm_kingston_QRMI_IBM_QRS_SERVICE_CRN": "x",
+        "ibm_kingston_QRMI_IBM_QCS_ENDPOINT": "x",
+        "ibm_kingston_QRMI_IBM_QCS_IAM_ENDPOINT": "x",
+        "ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY": "x",
+        "ibm_kingston_QRMI_IBM_QCS_SERVICE_CRN": "x",
     }
     # ibm is registered but has no credentials in this process. The job's
     # environment has them, and that is what is checked.
@@ -589,8 +589,8 @@ def test_validate_checks_the_vendor_and_the_jobs_environment(
         plugin.validate(JS({"system.quantum.vendor": "rigetti"}))
     # a job whose environment lacks one is refused, naming it
     short = dict(creds)
-    del short["ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY"]
-    with pytest.raises(ValueError, match="ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY"):
+    del short["ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY"]
+    with pytest.raises(ValueError, match="ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY"):
         plugin.validate(
             JS({"system.quantum.vendor": "ibm", "system.environment": short})
         )

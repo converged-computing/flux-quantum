@@ -1,8 +1,8 @@
 IBM_CREDS = {
-    "ibm_kingston_QRMI_IBM_QRS_ENDPOINT": "x",
-    "ibm_kingston_QRMI_IBM_QRS_IAM_ENDPOINT": "x",
-    "ibm_kingston_QRMI_IBM_QRS_IAM_APIKEY": "x",
-    "ibm_kingston_QRMI_IBM_QRS_SERVICE_CRN": "x",
+    "ibm_kingston_QRMI_IBM_QCS_ENDPOINT": "x",
+    "ibm_kingston_QRMI_IBM_QCS_IAM_ENDPOINT": "x",
+    "ibm_kingston_QRMI_IBM_QCS_IAM_APIKEY": "x",
+    "ibm_kingston_QRMI_IBM_QCS_SERVICE_CRN": "x",
 }
 
 
@@ -21,7 +21,7 @@ def _fake_qrmi(monkeypatch):
     """Enough of qrmi for the ibm backend to construct."""
     mod = types.ModuleType("qrmi")
     mod.QuantumResource = object
-    mod.ResourceType = type("ResourceType", (), {"IBMQiskitRuntimeService": "x"})
+    mod.ResourceType = type("ResourceType", (), {"IBMQuantumComputeService": "x"})
     mod.Payload = mod.TaskStatus = object
     monkeypatch.setitem(sys.modules, "qrmi", mod)
 
@@ -31,7 +31,7 @@ def test_no_usable_vendor_raises(backends_real):
     with pytest.raises(sel.SelectionError) as e:
         sel.select_vendor()
     # error lists the missing creds for each vendor
-    assert "_QRMI_IBM_QRS_IAM_APIKEY" in str(e.value)
+    assert "_QRMI_IBM_QCS_IAM_APIKEY" in str(e.value)
 
 
 def test_select_ibm_when_reachable(fresh, monkeypatch):
