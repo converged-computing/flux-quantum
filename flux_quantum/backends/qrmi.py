@@ -65,14 +65,17 @@ RESOURCE_TYPES = {
 
 def runtime_infix():
     """QRS or QCS: the spelling the installed qrmi reads its runtime-service
-    environment variables under."""
-    if ResourceType is not None and hasattr(ResourceType, "IBMQiskitRuntimeService"):
+    environment variables under, or None when qrmi is not installed and the
+    spelling cannot be known."""
+    if ResourceType is None:
+        return None
+    if hasattr(ResourceType, "IBMQiskitRuntimeService"):
         return "QRS"
     return "QCS"
 
 
 # suffixes QRMI requires per type, from its sources. Each one is looked up
-# as <resource_id><suffix>. The runtime service's live in required_env, where
+# as <resource_id><suffix>. The runtime service's live in suffix_sets, where
 # the QRS/QCS spelling follows the install.
 REQUIRED_ENV = {
     "ibm-quantum-system": (
@@ -91,16 +94,26 @@ REQUIRED_ENV = {
 }
 
 
+def suffix_sets(rtype):
+    """One group of accepted suffixes per variable the type needs.
+
+    With qrmi installed each group is the single spelling that install
+    reads. Without it either spelling counts - what the user then needs is
+    'pip install qrmi', not a complaint about variables a different spelling
+    would have satisfied - and messages prefer the modern QCS name."""
+    if rtype not in RUNTIME_TYPES:
+        return tuple((s,) for s in REQUIRED_ENV.get(rtype, ()))
+    infix = runtime_infix()
+    infixes = (infix,) if infix else ("QCS", "QRS")
+    return tuple(
+        tuple("_QRMI_IBM_{}_{}".format(i, k) for i in infixes)
+        for k in ("ENDPOINT", "IAM_ENDPOINT", "IAM_APIKEY", "SERVICE_CRN")
+    )
+
+
 def required_env(rtype):
-    """The env suffixes this type needs, spelled as the installed qrmi reads
-    them."""
-    if rtype in RUNTIME_TYPES:
-        infix = runtime_infix()
-        return tuple(
-            "_QRMI_IBM_{}_{}".format(infix, k)
-            for k in ("ENDPOINT", "IAM_ENDPOINT", "IAM_APIKEY", "SERVICE_CRN")
-        )
-    return REQUIRED_ENV.get(rtype, ())
+    """The env suffixes this type needs, one preferred spelling each."""
+    return tuple(group[0] for group in suffix_sets(rtype))
 
 
 def resource_type(name):
@@ -124,11 +137,13 @@ def resources_in_environment(rtype):
     QRMI prefixes every variable with the resource id, so the ids can be read
     back out of the environment rather than being configured twice.
     """
-    suffixes = required_env(rtype)
-    if not suffixes:
+    groups = suffix_sets(rtype)
+    if not groups:
         return []
-    suffix = suffixes[0]
-    return sorted(k[: -len(suffix)] for k in os.environ if k.endswith(suffix))
+    found = set()
+    for suffix in groups[0]:
+        found.update(k[: -len(suffix)] for k in os.environ if k.endswith(suffix))
+    return sorted(found)
 
 
 # IBM bills the two session modes differently. A dedicated session is billed
@@ -148,7 +163,7 @@ def session_mode(resource, rtype):
     exported before acquire."""
     if rtype not in RUNTIME_TYPES:
         return None
-    name = "{}_QRMI_IBM_{}_SESSION_MODE".format(resource, runtime_infix())
+    name = "{}_QRMI_IBM_{}_SESSION_MODE".format(resource, runtime_infix() or "QCS")
     mode = (os.environ.get(name) or tuning("ibm_session_mode") or "batch").lower()
     if mode not in SESSION_MODES:
         raise ValueError(
@@ -159,8 +174,13 @@ def session_mode(resource, rtype):
 
 
 def missing_env(resource, rtype):
-    """Return the variables this resource still needs."""
-    return [s for s in required_env(rtype) if not os.environ.get(resource + s)]
+    """Return the variables this resource still needs, one preferred
+    spelling per missing variable."""
+    return [
+        group[0]
+        for group in suffix_sets(rtype)
+        if not any(os.environ.get(resource + s) for s in group)
+    ]
 
 
 from ..keys import ACQUISITION_TOKEN  # noqa: E402,F401
@@ -213,12 +233,12 @@ def explain_acquire_failure(error, resource, rtype):
         return (
             "{r}: credentials rejected. Check {r}_QRMI_IBM_{i}_IAM_APIKEY and "
             "{r}_QRMI_IBM_{i}_SERVICE_CRN.\n  QRMI said: {e}".format(
-                r=resource, i=runtime_infix(), e=text
+                r=resource, i=runtime_infix() or "QCS", e=text
             )
         )
     if "Invalid session mode" in text:
         return "{r}: bad {r}_QRMI_IBM_{i}_SESSION_MODE. QRMI said: {e}".format(
-            r=resource, i=runtime_infix(), e=text
+            r=resource, i=runtime_infix() or "QCS", e=text
         )
     if "404" in text:
         return "{r}: no such resource on {t}. QRMI said: {e}".format(
@@ -311,9 +331,9 @@ class QRMIBackend(Backend):
         for i, resource in enumerate(resources):
             rtype = types[i] if i < len(types) else cls.default_type
             missing += [
-                resource + s
-                for s in required_env(rtype)
-                if not env.get(resource + s)
+                resource + group[0]
+                for group in suffix_sets(rtype)
+                if not any(env.get(resource + s) for s in group)
             ]
         return missing
 
