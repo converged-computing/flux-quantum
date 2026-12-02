@@ -114,6 +114,73 @@ def test_the_knobs_are_environment_variables(mock, monkeypatch):
     assert opts["session"] == "forced"
 
 
+def test_polling_quantizes_detection_to_the_next_tick(mock):
+    """The real backends only learn the queue drained on a poll, so with a
+    poll interval the mock returns on the grid, not the instant the wait
+    elapses: a 7 s wait polled at 2 s is seen at 8 s."""
+    slept = []
+    clock = [0.0]
+
+    def fake_sleep(s):
+        slept.append(s)
+        clock[0] += s
+
+    ok, why = mock.wait_for_priority(
+        {"queue_depth": 7, "service_time": 1.0, "base_overhead": 0.0, "poll": 2.0},
+        sleep=fake_sleep,
+        now=lambda: clock[0],
+    )
+    assert ok
+    assert sum(slept) == pytest.approx(8.0)
+    assert set(slept) == {2.0}
+    assert "seen at the 8.0s poll" in why
+
+
+def test_poll_zero_keeps_the_event_driven_return(mock):
+    """Tests and callers that count exact seconds can turn polling off."""
+    slept = []
+    clock = [0.0]
+
+    def fake_sleep(s):
+        slept.append(s)
+        clock[0] += s
+
+    ok, _ = mock.wait_for_priority(
+        {"queue_depth": 5, "service_time": 2.0, "base_overhead": 0.0, "poll": 0},
+        sleep=fake_sleep,
+        now=lambda: clock[0],
+    )
+    assert ok and sum(slept) == pytest.approx(10.0)
+
+
+def test_poll_default_matches_the_real_backends(mock, monkeypatch):
+    """The real backends poll every 5 s, so the mock does too unless the
+    experiment sets FLUX_QUANTUM_MOCK_POLL."""
+    monkeypatch.delenv("FLUX_QUANTUM_MOCK_POLL", raising=False)
+    assert mock.scout_options({})["poll"] == 5.0
+    monkeypatch.setenv("FLUX_QUANTUM_MOCK_POLL", "2")
+    assert mock.scout_options({})["poll"] == 2.0
+
+
+def test_positions_are_reported_on_the_poll_grid(mock, capsys):
+    slept = []
+    clock = [0.0]
+
+    def fake_sleep(s):
+        slept.append(s)
+        clock[0] += s
+
+    mock.wait_for_priority(
+        {"queue_depth": 10, "service_time": 1.0, "base_overhead": 0.0, "poll": 2.0},
+        sleep=fake_sleep,
+        now=lambda: clock[0],
+    )
+    out = capsys.readouterr().out
+    lines = [l for l in out.splitlines() if "queued at position" in l]
+    assert len(lines) == 5  # one per tick before the drain
+    assert "position 10" in out
+
+
 def test_deep_queues_throttle_the_position_reports(mock, capsys):
     """Thousands of flushed lines through the job shell are thousands of KVS
     appends for nothing; however deep the queue, about fifty reports do."""
