@@ -46,6 +46,9 @@ class MockBackend(Backend):
             FLUX_QUANTUM_MOCK_JITTER         multiplicative noise, 0 for a
                                              deterministic run
             FLUX_QUANTUM_MOCK_SEED           seed for the jitter
+            FLUX_QUANTUM_MOCK_POLL           seconds between status polls, 5,
+                                             matching the real backends; the
+                                             drain is only seen on a poll
         """
         self.check_hold(common.get("hold"))
         return {
@@ -57,6 +60,7 @@ class MockBackend(Backend):
             "base_overhead": float(tuning("mock_base_overhead", 10.0)),
             "jitter": float(tuning("mock_jitter", 0.0)),
             "seed": tuning("mock_seed"),
+            "poll": float(tuning("mock_poll", 5.0)),
             "dry_run": bool(common.get("dry_run")),
         }
 
@@ -77,12 +81,36 @@ class MockBackend(Backend):
 
         Reports like a real vendor so the experiment can read the same series
         out of the scout output whichever backend it ran against.
+
+        With a poll interval set, the drain is only SEEN on the poll grid:
+        the real backends learn queue position by polling every few seconds,
+        so the mock charges coscheduling the same detection latency instead
+        of returning the instant the simulated wait elapses. poll 0 keeps
+        the event-driven return for tests that count exact seconds.
         """
         options = options or {}
         depth = int(options.get("queue_depth") or 0)
         wait = self.queue_wait(options)
+        poll = float(options.get("poll") or 0)
         started = now()
         per = wait / depth if depth else 0.0
+        if poll > 0:
+            # at most ~50 reports however long the wait: a thousand flushed
+            # lines through the job shell is a thousand KVS appends for nothing
+            step = max(1, int(wait / poll) // 50)
+            tick = 0
+            while now() - started < wait:
+                if depth and tick % step == 0:
+                    ahead = max(1, depth - int((now() - started) / per))
+                    print("mock: queued at position {}".format(ahead), flush=True)
+                sleep(poll)
+                tick += 1
+            seen = now() - started
+            self._waited = seen
+            return True, (
+                "queue drained after {:.1f}s at depth {}, seen at the "
+                "{:.1f}s poll".format(wait, depth, seen)
+            )
         # at most ~50 reports however deep the queue: a real vendor reports
         # every few seconds, and thousands of flushed lines through the job
         # shell is thousands of KVS appends for nothing
