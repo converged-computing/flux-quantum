@@ -116,12 +116,12 @@ fi
 rm -f "$err"
 
 echo ""
-echo "=== an ordinary job is left preemptible ==="
+echo "=== an ordinary job is not marked protected ==="
 plain=$(flux submit -n1 sleep 300)
 if flux job info "$plain" jobspec 2>/dev/null | grep -q '"protected"'; then
     echo "FAIL an ordinary job was marked protected"; rc=1
 else
-    echo "  not protected, so it can be preempted"
+    echo "  not protected; preemption is still opt-in via system.preemptible"
 fi
 
 echo ""

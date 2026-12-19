@@ -52,12 +52,13 @@ load () {
 }
 
 echo ""
-echo "=== fill all but one core with unprotected work ==="
+echo "=== fill all but one core with preemptible work ==="
 # the free core is for the scout, which has to run to release its partner
 load
 fill=""
 for _ in $(seq 1 $((CORES - 1))); do
-    id=$(flux submit -n1 sleep 600) && fill="$fill $id"
+    id=$(flux submit --setattr=system.preemptible=1 -n1 sleep 600) \
+        && fill="$fill $id"
 done
 for _ in $(seq 1 20); do
     [ "$(flux jobs -no '{state}' | grep -c RUN)" -eq $((CORES - 1)) ] && break
