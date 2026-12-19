@@ -48,15 +48,17 @@ flux jobtap load "$HERE/flux_quantum/jobtap/quantum.so" \
     vendors="mock" total_cores="$CORES" reserve_cores=0 \
     protect_types="qpu" preempt=1 settle=2 || { echo "FAIL load"; exit 1; }
 
-# submit n one core sleepers, the first with the urgency given, and wait for
-# them all to run. Prints the ids.
+# submit n one core preemptible sleepers, the first with the urgency given,
+# and wait for them all to run. Prints the ids. Preemption is opt-in: only
+# a job submitted with attributes.system.preemptible is a candidate.
 fill_cores () {
     local n="$1" first_urgency="${2:-16}" ids="" id i
     for i in $(seq 1 "$n"); do
         if [ "$i" -eq 1 ]; then
-            id=$(flux submit --urgency="$first_urgency" -n1 sleep 600)
+            id=$(flux submit --setattr=system.preemptible=1 \
+                --urgency="$first_urgency" -n1 sleep 600)
         else
-            id=$(flux submit -n1 sleep 600)
+            id=$(flux submit --setattr=system.preemptible=1 -n1 sleep 600)
         fi
         ids="$ids $id"
     done
@@ -207,6 +209,28 @@ if pair=$(submit_pair); then
 else
     echo "FAIL no pair was created"; rc=1
 fi
+drain
+
+echo ""
+echo "=== jobs that did not opt in are not preemptible ==="
+# the same shortfall as the first scenario, but the fillers are ordinary
+# jobs: admission must refuse the pair, because nothing running could be
+# preempted to place its classical half
+for _ in $(seq 1 $((CORES - 1))); do flux submit -n1 sleep 600 >/dev/null; done
+for _ in $(seq 1 40); do
+    [ "$(flux jobs -no '{state}' | grep -c RUN)" -ge $((CORES - 1)) ] && break
+    sleep 0.5
+done
+err=$(mktemp)
+if flux submit --quantum-vendor mock -n1 -- true >/dev/null 2>"$err"; then
+    echo "FAIL a pair was admitted against work that cannot be preempted"
+    rc=1
+elif grep -q "no room for another pair" "$err"; then
+    echo "  refused: ordinary running work does not count as preemptible"
+else
+    echo "FAIL refused for the wrong reason"; sed 's/^/    /' "$err"; rc=1
+fi
+rm -f "$err"
 drain
 
 flux jobtap remove quantum.so 2>/dev/null

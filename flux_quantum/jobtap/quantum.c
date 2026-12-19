@@ -11,15 +11,22 @@
  * exempts them from preemption. The plugin sets it and a submission that
  * carries it is rejected.
  *
+ * Preemptible jobs. A job submitted with attributes.system.preemptible
+ * opts into being cancelled for a released pair. Under the coschedule
+ * policy the same attribute lets the scheduler place the job on resources
+ * held pairs have reserved, which every other job is fenced out of, so
+ * the reserved space is not idle while the pair waits. The two sides are
+ * one bargain: run where others cannot, go when the owner arrives.
+ *
  * Admission. A scout costs money once it holds a vendor session, so a pair
  * is admitted only if its cores plus one for the scout fit in what is
  * reachable. Reachable means cores nothing is running on, plus cores held by
- * unprotected work that could be preempted, less cores promised to pairs
- * that were admitted but have not started. On top of that the scout needs a
- * core that is free right now, not one that preemption could free, because
- * nothing is preempted until the scout runs and releases its partner. The
- * job table behind this is built in job.new, which the job manager replays
- * on restart and reload.
+ * running preemptible jobs, less cores promised to pairs that were admitted
+ * but have not started. On top of that the scout needs a core that is free
+ * right now, not one that preemption could free, because nothing is
+ * preempted until the scout runs and releases its partner. The job table
+ * behind this is built in job.new, which the job manager replays on
+ * restart and reload.
  *
  * Priority. Both halves of a pair are given boost_priority, the scout one
  * more, so the scout is placed before its classical reserves and the
@@ -35,10 +42,10 @@
  * settle later the classical half is still not running. And fluxion's
  * sched annotation says it is reserved, put off to a later time, rather
  * than placed. With no annotation yet the plugin's own core table stands in
- * for the third. Then it cancels unprotected running jobs for the shortfall,
- * the classical's cores less what is free, lowest priority first and
- * youngest among equals, at most once per job. Cancelling is destructive,
- * so preemption is off unless preempt=1.
+ * for the third. Then it cancels running preemptible jobs for the
+ * shortfall, the classical's cores less what is free, lowest priority
+ * first and youngest among equals, at most once per job. Cancelling is
+ * destructive, so preemption is off unless preempt=1.
  *
  * Load with
  *   flux jobtap load quantum.so vendors=ibm,braket total_cores=128 \
@@ -150,6 +157,24 @@ static int user_set_protection (json_t *jobspec)
     return val ? 1 : 0;
 }
 
+/* attributes.system.preemptible opts the job into cancellation for a
+ * released pair. The same shapes the scheduler accepts: a true boolean or
+ * a nonzero integer. */
+static int wants_preemption (json_t *jobspec)
+{
+    json_t *val = NULL;
+
+    (void) json_unpack (jobspec, "{s:{s:{s:o}}}",
+                        "attributes", "system", "preemptible", &val);
+    if (!val)
+        return 0;
+    if (json_is_boolean (val))
+        return json_is_true (val);
+    if (json_is_integer (val))
+        return json_integer_value (val) != 0;
+    return 0;
+}
+
 static const char *idkey (flux_jobid_t id, char *buf, size_t len)
 {
     snprintf (buf, len, "%ju", (uintmax_t) id);
@@ -161,18 +186,22 @@ static void track (flux_jobid_t id,
                    int protected_,
                    int pair,
                    double run,
-                   json_int_t partner)
+                   json_int_t partner,
+                   int preemptible)
 {
     char key[32];
     json_t *entry;
 
     if (!g_jobs)
         return;
-    entry = json_pack ("{s:i s:b s:b s:f s:b s:b s:f s:s s:I}",
+    if (protected_)
+        preemptible = 0;
+    entry = json_pack ("{s:i s:b s:b s:f s:b s:b s:f s:s s:I s:b}",
                        "cores", cores, "protected", protected_,
                        "pair", pair, "run", run,
                        "released", 0, "preempted", 0, "t_estimate", 0.0,
-                       "selection", "", "partner", partner);
+                       "selection", "", "partner", partner,
+                       "preemptible", preemptible);
     if (entry)
         (void) json_object_set_new (g_jobs, idkey (id, key, sizeof (key)), entry);
 }
@@ -214,9 +243,10 @@ static int budget (void)
 }
 
 /* Free is the budget less everything running. Preemptible is what running
- * unprotected work holds. Promised is what admitted pairs that have not
- * started will need, which still looks free and must not be handed out
- * twice. A running pair is in neither of the last two. */
+ * jobs that opted in with attributes.system.preemptible hold. Promised is
+ * what admitted pairs that have not started will need, which still looks
+ * free and must not be handed out twice. A running pair is in neither of
+ * the last two. */
 static void capacity (int *freep, int *preemptiblep, int *promisedp)
 {
     const char *key;
@@ -225,21 +255,22 @@ static void capacity (int *freep, int *preemptiblep, int *promisedp)
 
     if (g_jobs) {
         json_object_foreach (g_jobs, key, entry) {
-            int cores = 0, prot = 0, pair = 0;
+            int cores = 0, prot = 0, pair = 0, pre = 0;
             double run = 0.0;
 
             if (json_unpack (entry,
-                             "{s:i s:b s:b s:F}",
+                             "{s:i s:b s:b s:F s?b}",
                              "cores", &cores,
                              "protected", &prot,
                              "pair", &pair,
-                             "run", &run) < 0)
+                             "run", &run,
+                             "preemptible", &pre) < 0)
                 continue;
             if (cores <= 0)
                 continue;
             if (run > 0.0) {
                 running += cores;
-                if (!prot)
+                if (!prot && pre)
                     preemptible += cores;
             } else if (pair) {
                 promised += cores;
@@ -434,10 +465,10 @@ static int64_t job_priority (flux_plugin_t *p, flux_jobid_t id)
     return priority;
 }
 
-/* Cancel unprotected running jobs until need cores are freed. The lowest
+/* Cancel running preemptible jobs until need cores are freed. The lowest
  * priority goes first, and among equals the youngest, since it has the least
  * work to lose. Returns the cores freed, which may be less than asked for if
- * there is not enough unprotected work to take. */
+ * there is not enough preemptible work to take. */
 static int preempt_for (flux_plugin_t *p, flux_jobid_t sparing, int need)
 {
     flux_t *h = flux_jobtap_get_flux (p);
@@ -451,16 +482,17 @@ static int preempt_for (flux_plugin_t *p, flux_jobid_t sparing, int need)
         int cores = 0;
 
         json_object_foreach (g_jobs, key, entry) {
-            int prot = 0, c = 0;
+            int prot = 0, c = 0, pre = 0;
             double run = 0.0;
             int64_t prio;
             char spare[32];
 
-            if (json_unpack (entry, "{s:i s:b s:F}",
-                             "cores", &c, "protected", &prot, "run", &run) < 0)
+            if (json_unpack (entry, "{s:i s:b s:F s?b}",
+                             "cores", &c, "protected", &prot, "run", &run,
+                             "preemptible", &pre) < 0)
                 continue;
-            if (prot || run <= 0.0 || c <= 0)
-                continue;   /* protected, or not running, so not a candidate */
+            if (prot || !pre || run <= 0.0 || c <= 0)
+                continue;   /* not an opted-in running job, not a candidate */
             if (strcmp (key, idkey (sparing, spare, sizeof (spare))) == 0)
                 continue;
             prio = job_priority (p, (flux_jobid_t) strtoull (key, NULL, 10));
@@ -688,15 +720,15 @@ static int new_cb (flux_plugin_t *p,
     if (state == FLUX_JOB_STATE_RUN || state == FLUX_JOB_STATE_CLEANUP)
         run = t_submit > 0.0 ? t_submit : 1.0;
 
-    /* Every job is tracked, since any unprotected one is a preemption
-     * candidate. Each entry holds what that job alone asks for, or holds
-     * once R exists. The scout has its own entry, so the classical is not
-     * charged for it. */
+    /* Every job is tracked, since any opted-in preemptible one is a
+     * preemption candidate. Each entry holds what that job alone asks for,
+     * or holds once R exists. The scout has its own entry, so the classical
+     * is not charged for it. */
     cores = count_R_cores (R);
     if (cores <= 0)
         cores = count_tree_cores_top (jobspec);
     track (id, cores, needs_protection (jobspec, vendor), vendor ? 1 : 0, run,
-           job_partner (jobspec));
+           job_partner (jobspec), wants_preemption (jobspec));
 
     /* The classical half's release and reservation arrive as events. A
      * release that happened before a reload is not replayed, so that pair is
